@@ -1,0 +1,513 @@
+name: Java CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+env:
+  MAP_BENCHMARK_WIDTH: "1024"
+  MAP_BENCHMARK_HEIGHT: "768"
+  MAP_BENCHMARK_WARMUP_FRAMES: "120"
+  MAP_BENCHMARK_MEASURED_FRAMES: "360"
+  MAP_BENCHMARK_PAN_X: "2"
+  MAP_BENCHMARK_PAN_Y: "0"
+  MONITOR_BENCHMARK_WARMUP_ITERATIONS: "30"
+  MONITOR_BENCHMARK_MEASURED_ITERATIONS: "120"
+  SETTLEMENT_BENCHMARK_WARMUP_PULSES: "40"
+  SETTLEMENT_BENCHMARK_MEASURED_PULSES: "180"
+  SETTLEMENT_BENCHMARK_ELAPSED_MILLISOLS: "0.08"
+  PERF_BUDGET_MAX_MAP_FRAME_TIME_P95_MS: "28"
+  PERF_BUDGET_MAX_MONITOR_FRAME_TIME_P95_MS: "35"
+  PERF_BUDGET_MAX_SETTLEMENT_PULSE_TIME_P95_MS: "55"
+  SOAK_PULSES: "5000"
+  SOAK_SEED: "640111"
+  SOAK_STALL_SECONDS: "180"
+  SOAK_MAX_RUNTIME_SECONDS: "1200"
+  SOAK_SAMPLE_PULSES: "100"
+  SOAK_MAX_MEMORY_GROWTH_MB: "256"
+  PERF_MAX_THROUGHPUT_DROP_RATIO: "0.10"
+  PERF_MAX_GC_PAUSE_INCREASE_RATIO: "0.35"
+  PERF_MAX_GC_PAUSE_INCREASE_MS: "120"
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+        
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: 21
+        distribution: 'temurin'
+        cache: 'maven'
+
+    - name: Build with Maven
+      run:
+        mvn --file pom.xml -B package
+
+    - name: Deterministic Scenario Fixture Smoke Test
+      run:
+        mvn --file pom.xml -pl mars-sim-core -Dtest=DeterministicScenarioFixtureSmokeTest -B test
+
+    - name: Deterministic State-Hash Regression Test
+      run:
+        mvn --file pom.xml -pl mars-sim-core -Dtest=DeterministicStateHashRegressionTest -B test
+
+    - name: Save-file Compatibility Regression Test
+      run:
+        mvn --file pom.xml -pl mars-sim-core -Dtest=SaveFileCompatibilityRegressionTest -Dmarssim.save.compat.roundtrip=true -B test
+
+    - name: Headless Entry-point Save/Load Smoke Test
+      shell: bash
+      run: |
+        set -euo pipefail
+        headless_jar="$(ls mars-sim-headless/target/mars-sim-console-*.jar | head -n 1)"
+        java -jar "${headless_jar}" \
+          -new \
+          -scenario "Single Settlement" \
+          -noremote \
+          -datadir "${GITHUB_WORKSPACE}/target/e2e-data-headless" \
+          -smoke-save-load \
+          -smoke-dir "${GITHUB_WORKSPACE}/target/deterministic-sim-fixtures/entrypoint-smoke/headless" \
+          -smoke-seed 640111 \
+          -smoke-pulses 80
+
+    - name: Headless Long-run Deterministic Soak Gate
+      shell: bash
+      run: |
+        set -euo pipefail
+        headless_jar="$(ls mars-sim-headless/target/mars-sim-console-*.jar | head -n 1)"
+        java -jar "${headless_jar}" \
+          -new \
+          -scenario "Single Settlement" \
+          -noremote \
+          -datadir "${GITHUB_WORKSPACE}/target/e2e-data-headless-soak" \
+          -soak \
+          -soak-dir "${GITHUB_WORKSPACE}/target/deterministic-sim-fixtures/entrypoint-soak/headless" \
+          -soak-seed "${SOAK_SEED}" \
+          -soak-pulses "${SOAK_PULSES}" \
+          -soak-stall-seconds "${SOAK_STALL_SECONDS}" \
+          -soak-max-runtime-seconds "${SOAK_MAX_RUNTIME_SECONDS}" \
+          -soak-sample-pulses "${SOAK_SAMPLE_PULSES}" \
+          -soak-max-memory-growth-mb "${SOAK_MAX_MEMORY_GROWTH_MB}"
+
+    - name: UI Entry-point Save/Load Smoke Test
+      shell: bash
+      run: |
+        set -euo pipefail
+        ui_jar="$(ls mars-sim-ui/target/mars-sim-swing-*.jar | head -n 1)"
+        java -Djava.awt.headless=true -jar "${ui_jar}" \
+          -new \
+          -scenario "Single Settlement" \
+          -noaudio \
+          -datadir "${GITHUB_WORKSPACE}/target/e2e-data-ui" \
+          -smoke-save-load \
+          -smoke-dir "${GITHUB_WORKSPACE}/target/deterministic-sim-fixtures/entrypoint-smoke/ui" \
+          -smoke-seed 640111 \
+          -smoke-pulses 80
+
+    - name: Upload visual regression diffs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: visual-regression-diffs
+        path: |
+          **/target/visual-regressions/**/*.png
+          **/target/deterministic-sim-fixtures/**/*.sim
+          **/target/deterministic-sim-fixtures/**/*.replay
+          **/target/deterministic-sim-fixtures/state-hash/**/*.txt
+          **/target/deterministic-sim-fixtures/replay/**/*
+          **/target/deterministic-sim-fixtures/entrypoint-soak/**/*.replay
+          **/target/deterministic-sim-fixtures/entrypoint-soak/**/*.metrics.properties
+          **/target/save-compat/**/*.sim
+        if-no-files-found: ignore
+
+  windows-exe-smoke:
+
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: 21
+        distribution: 'temurin'
+        cache: 'maven'
+
+    - name: Package Windows EXE
+      shell: pwsh
+      run: |
+        .\dev.ps1 -Task package-exe
+
+    - name: Run Windows EXE save/load smoke
+      shell: pwsh
+      env:
+        JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
+      run: |
+        .\dev.ps1 -Task run-exe -NoBuild -AppArgs @(
+          '-new',
+          '-scenario', 'Single Settlement',
+          '-noaudio',
+          '-nogui',
+          '-datadir', "$env:GITHUB_WORKSPACE\target\e2e-data-ui-windows",
+          '-smoke-save-load',
+          '-smoke-dir', "$env:GITHUB_WORKSPACE\target\deterministic-sim-fixtures\entrypoint-smoke\ui-windows",
+          '-smoke-seed', '640111',
+          '-smoke-pulses', '40'
+        )
+
+    - name: Upload Windows smoke artifacts
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: windows-exe-smoke-artifacts
+        path: |
+          out/exe/**
+          target/e2e-data-ui-windows/**/*.sim
+          target/deterministic-sim-fixtures/entrypoint-smoke/ui-windows/**/*.sim
+        if-no-files-found: ignore
+
+  rendering-benchmark-gate:
+
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: 21
+        distribution: 'temurin'
+        cache: 'maven'
+
+    - name: Build benchmark runner artifacts
+      shell: bash
+      run: |
+        set -euo pipefail
+        mvn --file pom.xml -pl mars-sim-ui -am -DskipTests -B clean package
+        echo "MAP_BENCHMARK_CSV=${RUNNER_TEMP}/performance-benchmark-map.csv" >> "${GITHUB_ENV}"
+        echo "MONITOR_BENCHMARK_CSV=${RUNNER_TEMP}/performance-benchmark-monitor.csv" >> "${GITHUB_ENV}"
+        echo "SETTLEMENT_BENCHMARK_CSV=${RUNNER_TEMP}/performance-benchmark-settlement.csv" >> "${GITHUB_ENV}"
+
+    - name: Run unified performance benchmarks and enforce strict p95 budgets
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        benchmark_jar="$(ls mars-sim-ui/target/mars-sim-swing-*.jar | head -n 1)"
+        java -jar "${benchmark_jar}" \
+          -scenario "Single Settlement" \
+          -benchmark-map \
+          -benchmark-commit "${GITHUB_SHA}" \
+          -benchmark-csv "${MAP_BENCHMARK_CSV}" \
+          -benchmark-width "${MAP_BENCHMARK_WIDTH}" \
+          -benchmark-height "${MAP_BENCHMARK_HEIGHT}" \
+          -benchmark-warmup "${MAP_BENCHMARK_WARMUP_FRAMES}" \
+          -benchmark-frames "${MAP_BENCHMARK_MEASURED_FRAMES}" \
+          -benchmark-pan-x "${MAP_BENCHMARK_PAN_X}" \
+          -benchmark-pan-y "${MAP_BENCHMARK_PAN_Y}"
+
+        java -jar "${benchmark_jar}" \
+          -scenario "Single Settlement" \
+          -benchmark-monitor \
+          -benchmark-commit "${GITHUB_SHA}" \
+          -benchmark-monitor-csv "${MONITOR_BENCHMARK_CSV}" \
+          -benchmark-monitor-warmup "${MONITOR_BENCHMARK_WARMUP_ITERATIONS}" \
+          -benchmark-monitor-iterations "${MONITOR_BENCHMARK_MEASURED_ITERATIONS}"
+
+        java -jar "${benchmark_jar}" \
+          -scenario "Single Settlement" \
+          -benchmark-settlement \
+          -benchmark-commit "${GITHUB_SHA}" \
+          -benchmark-settlement-csv "${SETTLEMENT_BENCHMARK_CSV}" \
+          -benchmark-settlement-warmup "${SETTLEMENT_BENCHMARK_WARMUP_PULSES}" \
+          -benchmark-settlement-pulses "${SETTLEMENT_BENCHMARK_MEASURED_PULSES}" \
+          -benchmark-settlement-elapsed "${SETTLEMENT_BENCHMARK_ELAPSED_MILLISOLS}"
+
+        java -cp mars-sim-ui/target/classes com.mars_sim.ui.swing.tool.performance.PerformanceBudgetQualityGate \
+          --map-csv "${MAP_BENCHMARK_CSV}" \
+          --monitor-csv "${MONITOR_BENCHMARK_CSV}" \
+          --settlement-csv "${SETTLEMENT_BENCHMARK_CSV}" \
+          --max-map-frame-time-p95-ms "${PERF_BUDGET_MAX_MAP_FRAME_TIME_P95_MS}" \
+          --max-monitor-frame-time-p95-ms "${PERF_BUDGET_MAX_MONITOR_FRAME_TIME_P95_MS}" \
+          --max-settlement-pulse-time-p95-ms "${PERF_BUDGET_MAX_SETTLEMENT_PULSE_TIME_P95_MS}"
+
+    - name: Upload benchmark CSV results
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: unified-performance-benchmark-csv
+        path: |
+          ${{ env.MAP_BENCHMARK_CSV }}
+          ${{ env.MONITOR_BENCHMARK_CSV }}
+          ${{ env.SETTLEMENT_BENCHMARK_CSV }}
+        if-no-files-found: ignore
+
+  performance-budget-gate:
+
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: 21
+        distribution: 'temurin'
+        cache: 'maven'
+
+    - name: Pin performance gate helper script
+      shell: bash
+      run: |
+        set -euo pipefail
+        helper_script="${RUNNER_TEMP}/performance_budget_gate.py"
+        cp scripts/ci/performance_budget_gate.py "${helper_script}"
+        chmod +x "${helper_script}"
+        echo "PERF_GATE_SCRIPT=${helper_script}" >> "${GITHUB_ENV}"
+
+    - name: Resolve performance gate base/head commits
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        head_sha="${GITHUB_SHA}"
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          base_sha="${{ github.event.pull_request.base.sha }}"
+        else
+          base_sha="${{ github.event.before }}"
+        fi
+
+        if [ -z "${base_sha}" ] || [ "${base_sha}" = "0000000000000000000000000000000000000000" ]; then
+          base_sha="$(git rev-parse "${head_sha}^")"
+        fi
+
+        if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+          base_sha="$(git rev-parse "${head_sha}^")"
+        fi
+
+        echo "PERF_GATE_BASE_SHA=${base_sha}" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_HEAD_SHA=${head_sha}" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_BASE_DIR=${RUNNER_TEMP}/performance-gate/base" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_HEAD_DIR=${RUNNER_TEMP}/performance-gate/head" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_BASE_METRICS_JSON=${RUNNER_TEMP}/performance-gate/base-metrics.json" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_HEAD_METRICS_JSON=${RUNNER_TEMP}/performance-gate/head-metrics.json" >> "${GITHUB_ENV}"
+        echo "PERF_GATE_SUMMARY_JSON=${RUNNER_TEMP}/performance-gate-summary.json" >> "${GITHUB_ENV}"
+
+    - name: Run baseline deterministic soak
+      shell: bash
+      run: |
+        set -euo pipefail
+        git -c advice.detachedHead=false checkout --force "${PERF_GATE_BASE_SHA}"
+        mvn --file pom.xml -pl mars-sim-headless -am -DskipTests -B clean package
+
+        base_data_dir="${PERF_GATE_BASE_DIR}/data"
+        base_soak_dir="${PERF_GATE_BASE_DIR}/soak"
+        mkdir -p "${base_data_dir}" "${base_soak_dir}"
+
+        headless_jar="$(ls mars-sim-headless/target/mars-sim-console-*.jar | head -n 1)"
+        java -Xms1g -Xmx1g -jar "${headless_jar}" \
+          -new \
+          -scenario "Single Settlement" \
+          -noremote \
+          -datadir "${base_data_dir}" \
+          -soak \
+          -soak-dir "${base_soak_dir}" \
+          -soak-seed "${SOAK_SEED}" \
+          -soak-pulses "${SOAK_PULSES}" \
+          -soak-stall-seconds "${SOAK_STALL_SECONDS}" \
+          -soak-max-runtime-seconds "${SOAK_MAX_RUNTIME_SECONDS}" \
+          -soak-sample-pulses "${SOAK_SAMPLE_PULSES}" \
+          -soak-max-memory-growth-mb "${SOAK_MAX_MEMORY_GROWTH_MB}"
+
+        python3 "${PERF_GATE_SCRIPT}" collect \
+          --metrics "${base_soak_dir}/headless-soak-seed-${SOAK_SEED}.metrics.properties" \
+          --output "${PERF_GATE_BASE_METRICS_JSON}"
+
+    - name: Run head deterministic soak and enforce performance budget
+      shell: bash
+      run: |
+        set -euo pipefail
+        git -c advice.detachedHead=false checkout --force "${PERF_GATE_HEAD_SHA}"
+        mvn --file pom.xml -pl mars-sim-headless -am -DskipTests -B clean package
+
+        head_data_dir="${PERF_GATE_HEAD_DIR}/data"
+        head_soak_dir="${PERF_GATE_HEAD_DIR}/soak"
+        mkdir -p "${head_data_dir}" "${head_soak_dir}"
+
+        headless_jar="$(ls mars-sim-headless/target/mars-sim-console-*.jar | head -n 1)"
+        java -Xms1g -Xmx1g -jar "${headless_jar}" \
+          -new \
+          -scenario "Single Settlement" \
+          -noremote \
+          -datadir "${head_data_dir}" \
+          -soak \
+          -soak-dir "${head_soak_dir}" \
+          -soak-seed "${SOAK_SEED}" \
+          -soak-pulses "${SOAK_PULSES}" \
+          -soak-stall-seconds "${SOAK_STALL_SECONDS}" \
+          -soak-max-runtime-seconds "${SOAK_MAX_RUNTIME_SECONDS}" \
+          -soak-sample-pulses "${SOAK_SAMPLE_PULSES}" \
+          -soak-max-memory-growth-mb "${SOAK_MAX_MEMORY_GROWTH_MB}"
+
+        python3 "${PERF_GATE_SCRIPT}" collect \
+          --metrics "${head_soak_dir}/headless-soak-seed-${SOAK_SEED}.metrics.properties" \
+          --output "${PERF_GATE_HEAD_METRICS_JSON}"
+
+        python3 "${PERF_GATE_SCRIPT}" compare \
+          --baseline "${PERF_GATE_BASE_METRICS_JSON}" \
+          --current "${PERF_GATE_HEAD_METRICS_JSON}" \
+          --output "${PERF_GATE_SUMMARY_JSON}" \
+          --max-throughput-drop-ratio "${PERF_MAX_THROUGHPUT_DROP_RATIO}" \
+          --max-gc-pause-increase-ratio "${PERF_MAX_GC_PAUSE_INCREASE_RATIO}" \
+          --max-gc-pause-increase-ms "${PERF_MAX_GC_PAUSE_INCREASE_MS}" \
+          --fail-on-regression
+
+    - name: Upload performance gate artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: performance-budget-gate-artifacts
+        path: |
+          ${{ env.PERF_GATE_BASE_METRICS_JSON }}
+          ${{ env.PERF_GATE_HEAD_METRICS_JSON }}
+          ${{ env.PERF_GATE_SUMMARY_JSON }}
+          ${{ env.PERF_GATE_BASE_DIR }}/soak/**/*.metrics.properties
+          ${{ env.PERF_GATE_HEAD_DIR }}/soak/**/*.metrics.properties
+          ${{ env.PERF_GATE_BASE_DIR }}/soak/**/*.replay
+          ${{ env.PERF_GATE_HEAD_DIR }}/soak/**/*.replay
+        if-no-files-found: ignore
+
+  warnings-quality-gate:
+
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4
+      with:
+        java-version: 21
+        distribution: 'temurin'
+        cache: 'maven'
+
+    - name: Pin warning gate helper script
+      shell: bash
+      run: |
+        set -euo pipefail
+        helper_script="${RUNNER_TEMP}/warning_gate.py"
+        cp scripts/ci/warning_gate.py "${helper_script}"
+        echo "WARNING_GATE_SCRIPT=${helper_script}" >> "${GITHUB_ENV}"
+
+    - name: Resolve warning gate base/head commits
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        head_sha="${GITHUB_SHA}"
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          base_sha="${{ github.event.pull_request.base.sha }}"
+        else
+          base_sha="${{ github.event.before }}"
+        fi
+
+        if [ -z "${base_sha}" ] || [ "${base_sha}" = "0000000000000000000000000000000000000000" ]; then
+          base_sha="$(git rev-parse "${head_sha}^")"
+        fi
+
+        if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+          base_sha="$(git rev-parse "${head_sha}^")"
+        fi
+
+        echo "WARNING_GATE_BASE_SHA=${base_sha}" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_HEAD_SHA=${head_sha}" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_BASE_LOG=${RUNNER_TEMP}/warning-gate-base.log" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_HEAD_LOG=${RUNNER_TEMP}/warning-gate-head.log" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_BASE_JSON=${RUNNER_TEMP}/warning-gate-base.json" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_HEAD_JSON=${RUNNER_TEMP}/warning-gate-head.json" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_SUMMARY_JSON=${RUNNER_TEMP}/warning-gate-summary.json" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_TEST_BASE_LOG=${RUNNER_TEMP}/warning-gate-test-base.log" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_TEST_HEAD_LOG=${RUNNER_TEMP}/warning-gate-test-head.log" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_TEST_BASE_JSON=${RUNNER_TEMP}/warning-gate-test-base.json" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_TEST_HEAD_JSON=${RUNNER_TEMP}/warning-gate-test-head.json" >> "${GITHUB_ENV}"
+        echo "WARNING_GATE_TEST_SUMMARY_JSON=${RUNNER_TEMP}/warning-gate-test-summary.json" >> "${GITHUB_ENV}"
+
+    - name: Run baseline warning analysis
+      shell: bash
+      run: |
+        set -euo pipefail
+        git -c advice.detachedHead=false checkout --force "${WARNING_GATE_BASE_SHA}"
+        mvn --file pom.xml -Pquality-gate -DskipTests -Denforcer.skip=true -B verify | tee "${WARNING_GATE_BASE_LOG}"
+        python3 "${WARNING_GATE_SCRIPT}" collect \
+          --workspace "${GITHUB_WORKSPACE}" \
+          --maven-log "${WARNING_GATE_BASE_LOG}" \
+          --output "${WARNING_GATE_BASE_JSON}"
+        mvn --file pom.xml -Ptest-warning-gate -DskipTests -Denforcer.skip=true -B verify | tee "${WARNING_GATE_TEST_BASE_LOG}"
+        python3 "${WARNING_GATE_SCRIPT}" collect \
+          --workspace "${GITHUB_WORKSPACE}" \
+          --maven-log "${WARNING_GATE_TEST_BASE_LOG}" \
+          --scope test \
+          --output "${WARNING_GATE_TEST_BASE_JSON}"
+
+    - name: Run head warning analysis and enforce no-new-warning gate
+      shell: bash
+      run: |
+        set -euo pipefail
+        git -c advice.detachedHead=false checkout --force "${WARNING_GATE_HEAD_SHA}"
+        mvn --file pom.xml -Pquality-gate -DskipTests -Denforcer.skip=true -B verify | tee "${WARNING_GATE_HEAD_LOG}"
+        python3 "${WARNING_GATE_SCRIPT}" collect \
+          --workspace "${GITHUB_WORKSPACE}" \
+          --maven-log "${WARNING_GATE_HEAD_LOG}" \
+          --output "${WARNING_GATE_HEAD_JSON}"
+        python3 "${WARNING_GATE_SCRIPT}" compare \
+          --baseline "${WARNING_GATE_BASE_JSON}" \
+          --current "${WARNING_GATE_HEAD_JSON}" \
+          --output "${WARNING_GATE_SUMMARY_JSON}" \
+          --fail-on-new
+        mvn --file pom.xml -Ptest-warning-gate -DskipTests -Denforcer.skip=true -B verify | tee "${WARNING_GATE_TEST_HEAD_LOG}"
+        python3 "${WARNING_GATE_SCRIPT}" collect \
+          --workspace "${GITHUB_WORKSPACE}" \
+          --maven-log "${WARNING_GATE_TEST_HEAD_LOG}" \
+          --scope test \
+          --output "${WARNING_GATE_TEST_HEAD_JSON}"
+        python3 "${WARNING_GATE_SCRIPT}" compare \
+          --baseline "${WARNING_GATE_TEST_BASE_JSON}" \
+          --current "${WARNING_GATE_TEST_HEAD_JSON}" \
+          --output "${WARNING_GATE_TEST_SUMMARY_JSON}" \
+          --fail-on-new
+
+    - name: Upload warning gate artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: warning-gate-artifacts
+        path: |
+          ${{ env.WARNING_GATE_BASE_LOG }}
+          ${{ env.WARNING_GATE_HEAD_LOG }}
+          ${{ env.WARNING_GATE_BASE_JSON }}
+          ${{ env.WARNING_GATE_HEAD_JSON }}
+          ${{ env.WARNING_GATE_SUMMARY_JSON }}
+          ${{ env.WARNING_GATE_TEST_BASE_LOG }}
+          ${{ env.WARNING_GATE_TEST_HEAD_LOG }}
+          ${{ env.WARNING_GATE_TEST_BASE_JSON }}
+          ${{ env.WARNING_GATE_TEST_HEAD_JSON }}
+          ${{ env.WARNING_GATE_TEST_SUMMARY_JSON }}
+        if-no-files-found: ignore

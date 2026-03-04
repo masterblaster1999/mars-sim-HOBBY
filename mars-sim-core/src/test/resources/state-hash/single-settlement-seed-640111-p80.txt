@@ -1,0 +1,7 @@
+# Deterministic state-hash fixture (single settlement scenario).
+# Format: pulseOffset|sha256(canonical-state-payload)
+# To regenerate intentionally:
+#   mvn -pl mars-sim-core -Dtest=DeterministicStateHashRegressionTest -Dmarssim.state.hash.update=true test
+# Then copy target/deterministic-sim-fixtures/state-hash/single-settlement-seed-640111-p80.actual.txt here.
+0|a7c474d433f93e446b5e1520f6d431a9347392d399c552d539977b28e3789f46
+80|a7c474d433f93e446b5e1520f6d431a9347392d399c552d539977b28e3789f46

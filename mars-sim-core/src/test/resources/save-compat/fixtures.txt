@@ -1,0 +1,2 @@
+# id|resourcePath|sourceVersion|expectedSettlements|expectedPeople|expectedRobots
+single-settlement-mid-seed-640111|v3.11.0/single-settlement-mid-seed-640111.sim|3.11.0|1|24|12

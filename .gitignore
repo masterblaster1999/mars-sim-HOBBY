@@ -1,0 +1,16 @@
+/build
+**/target/
+/out/
+/.m2/
+.classpath
+.project
+/.settings/**
+.idea
+.prefs
+/mars-sim.iml
+.vscode
+.DS_Store
+lib/
+tmp_*.json
+tmp_*.log
+tmp_*.csv
